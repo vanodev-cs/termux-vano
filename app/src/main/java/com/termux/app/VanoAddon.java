@@ -21,7 +21,9 @@ import android.widget.TextView;
 
 import com.termux.shared.termux.TermuxConstants.TERMUX_APP.TERMUX_SERVICE;
 
+import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileReader;
 import java.io.FileWriter;
 import java.io.IOException;
 
@@ -141,8 +143,68 @@ public final class VanoAddon {
         });
     }
 
-    private static void create(File file, String text) {
-        if (file.exists()) return;
+    private static void writeBashrc(Context context) {
+        File home = new File(context.getFilesDir(), "home");
+        File script = new File(home, ".vanorc");
+        if (!home.isDirectory() && !home.mkdirs()) return;
+        // dua file ini selalu diperbarui supaya perbaikan ikut terpasang
+        write(new File(home, "jalan.sh"), "cd /storage/emulated/0\n"
+                        + "export NODE_PATH=$HOME/node_modules\n"
+                        + "[ -f \"$1\" ] || { echo \"File $1 belum ada\"; exit 1; }\n"
+                        + "node -v >/dev/null 2>&1 || { echo 'Node rusak. Jalankan: pkg upgrade -y'; exit 1; }\n"
+                        + "while true; do\n"
+                        + "  until curl -sI -m 5 https://google.com >/dev/null; do sleep 5; done\n"
+                        + "  node \"$1\"\n"
+                        + "  echo 'Script berhenti, mulai lagi 10 detik (Ctrl+C untuk batal)'\n"
+                        + "  sleep 10 || break\n"
+                        + "done\n");
+        write(script, "case $- in *i*) ;; *) return ;; esac\n"
+                        + "[ -n \"$TMUX\" ] || [ -n \"$VANO_DONE\" ] && return\n"
+                        + "VANO_DONE=1\n"
+                        + "if ! ls /storage/emulated/0 >/dev/null 2>&1; then\n"
+                        + "  termux-setup-storage\n"
+                        + "  read -p 'Beri izin file, lalu tekan Enter '\n"
+                        + "fi\n"
+                        + "# cek benar-benar bisa jalan, bukan cuma ada filenya\n"
+                        + "if ! tmux -V >/dev/null 2>&1 || ! node -v >/dev/null 2>&1; then\n"
+                        + "  echo 'Memasang paket, tunggu sampai selesai...'\n"
+                        + "  if ! apt-get update -o APT::Update::Error-Mode=any; then\n"
+                        + "    echo 'deb https://packages.termux.dev/apt/termux-main stable main' > \"$PREFIX/etc/apt/sources.list\"\n"
+                        + "    apt-get update\n"
+                        + "  fi\n"
+                        + "  DEBIAN_FRONTEND=noninteractive apt-get -y -o Dpkg::Options::=--force-confold dist-upgrade\n"
+                        + "  apt-get install -y openssl tmux nodejs npm\n"
+                        + "fi\n"
+                        + "if node -v >/dev/null 2>&1; then\n"
+                        + "  [ -d ~/node_modules/axios ] || (cd ~ && npm install axios)\n"
+                        + "else\n"
+                        + "  echo 'Node gagal dipasang. Cek internet, lalu buka ulang aplikasi.'\n"
+                        + "  return\n"
+                        + "fi\n"
+                        + "cd /storage/emulated/0 2>/dev/null\n"
+                        + "if ! tmux has-session -t main 2>/dev/null; then\n"
+                        + "  tmux new-session -d -s main -c \"$PWD\"\n"
+                        + "  tmux split-window -v -t main -c \"$PWD\"\n"
+                        + "  [ -f ~/mulai.sh ] && tmux send-keys -t main 'bash ~/mulai.sh' Enter\n"
+                        + "fi\n"
+                        + "tmux attach -t main\n");
+        create(new File(home, "mulai.sh"),
+                "tmux send-keys -t 'main:.{top}' 'bash ~/jalan.sh index.js' Enter\n"
+                + "tmux send-keys -t 'main:.{bottom}' 'bash ~/jalan.sh fii.js' Enter\n");
+        for (String name : new String[]{".bashrc", ".bash_profile"}) {
+            File profile = new File(home, name);
+            try {
+                if (profile.exists() && mentionsVanorc(profile)) continue;
+                try (FileWriter w = new FileWriter(profile, true)) {
+                    w.write("\n. ~/.vanorc\n");
+                }
+            } catch (IOException ignored) {
+                // shell tetap bisa dipakai tanpa setup otomatis
+            }
+        }
+    }
+
+    private static void write(File file, String text) {
         try (FileWriter w = new FileWriter(file)) {
             w.write(text);
         } catch (IOException ignored) {
@@ -150,55 +212,15 @@ public final class VanoAddon {
         }
     }
 
-    private static void writeBashrc(Context context) {
-        File home = new File(context.getFilesDir(), "home");
-        File script = new File(home, ".vanorc");
-        if (home.isDirectory() || home.mkdirs()) {
-            create(new File(home, "jalan.sh"),
-                    "cd /storage/emulated/0\n"
-                    + "export NODE_PATH=$HOME/node_modules\n"
-                    + "[ -f \"$1\" ] || { echo \"File $1 belum ada\"; exit 1; }\n"
-                    + "while true; do\n"
-                    + "  until curl -sI -m 5 https://google.com >/dev/null; do sleep 5; done\n"
-                    + "  node \"$1\"\n"
-                    + "  sleep 5\n"
-                    + "done\n");
-            create(new File(home, "mulai.sh"),
-                    "tmux send-keys -t 'main:.{top}' 'bash ~/jalan.sh index.js' Enter\n"
-                    + "tmux send-keys -t 'main:.{bottom}' 'bash ~/jalan.sh fii.js' Enter\n");
+    private static void create(File file, String text) {
+        if (!file.exists()) write(file, text);
+    }
+
+    private static boolean mentionsVanorc(File file) throws IOException {
+        try (BufferedReader r = new BufferedReader(new FileReader(file))) {
+            String line;
+            while ((line = r.readLine()) != null) if (line.contains(".vanorc")) return true;
         }
-        if (script.exists() || (!home.isDirectory() && !home.mkdirs())) return;
-        try {
-            try (FileWriter w = new FileWriter(script)) {
-                w.write("case $- in *i*) ;; *) return ;; esac\n"
-                        + "[ -n \"$TMUX\" ] || [ -n \"$VANO_DONE\" ] && return\n"
-                        + "VANO_DONE=1\n"
-                        + "if ! ls /storage/emulated/0 >/dev/null 2>&1; then\n"
-                        + "  termux-setup-storage\n"
-                        + "  read -p 'Beri izin file, lalu tekan Enter '\n"
-                        + "fi\n"
-                        + "if ! command -v tmux >/dev/null || ! command -v node >/dev/null; then\n"
-                        + "  pkg update -y && pkg install -y tmux nodejs\n"
-                        + "fi\n"
-                        + "if command -v npm >/dev/null && [ ! -d ~/node_modules/axios ]; then\n"
-                        + "  (cd ~ && npm install axios)\n"
-                        + "fi\n"
-                        + "cd /storage/emulated/0 2>/dev/null\n"
-                        + "command -v tmux >/dev/null || return\n"
-                        + "if ! tmux has-session -t main 2>/dev/null; then\n"
-                        + "  tmux new-session -d -s main -c \"$PWD\"\n"
-                        + "  tmux split-window -v -t main -c \"$PWD\"\n"
-                        + "  [ -f ~/mulai.sh ] && tmux send-keys -t main 'bash ~/mulai.sh' Enter\n"
-                        + "fi\n"
-                        + "tmux attach -t main\n");
-            }
-            for (String name : new String[]{".bashrc", ".bash_profile"}) {
-                try (FileWriter w = new FileWriter(new File(home, name), true)) {
-                    w.write("\n. ~/.vanorc\n");
-                }
-            }
-        } catch (IOException ignored) {
-            // shell tetap bisa dipakai tanpa setup otomatis
-        }
+        return false;
     }
 }
