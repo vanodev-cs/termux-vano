@@ -162,7 +162,9 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
 
         // If this service really do get killed, there is no point restarting it automatically - let the user do on next
         // start of {@link Term):
-        return Service.START_NOT_STICKY;
+        // intent null = dihidupkan ulang oleh Android setelah dimatikan
+        if (intent == null) VanoAddon.boot(this);
+        return Service.START_STICKY;
     }
 
     @Override

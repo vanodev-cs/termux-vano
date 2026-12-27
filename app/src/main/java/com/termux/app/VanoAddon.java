@@ -1,7 +1,10 @@
 package com.termux.app;
 
+import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.net.ConnectivityManager;
@@ -23,7 +26,7 @@ import java.io.FileWriter;
 import java.io.IOException;
 
 /** Wake lock, indikator internet melayang, dan setup tmux otomatis. */
-final class VanoAddon {
+public final class VanoAddon {
     private static boolean shown, asked;
 
     static void start(Context activity) {
@@ -39,6 +42,63 @@ final class VanoAddon {
             return;
         }
         showBubble(activity.getApplicationContext());
+        remind(activity);
+    }
+
+    private static boolean dialogOpen;
+
+    private static void remind(Context activity) {
+        SharedPreferences prefs = activity.getSharedPreferences("vano", Context.MODE_PRIVATE);
+        if (dialogOpen || prefs.getBoolean("done", false)) return;
+        dialogOpen = true;
+        Uri app = Uri.parse("package:" + activity.getPackageName());
+        new AlertDialog.Builder(activity)
+                .setTitle("Biar tetap jalan")
+                .setMessage("Aktifkan \"Mulai otomatis\" dan set Baterai ke \"Tanpa batas\" untuk Termux.")
+                .setPositiveButton("Baterai", (d, w) -> open(activity,
+                        new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, app)))
+                .setNeutralButton("Mulai otomatis", (d, w) -> open(activity,
+                        new Intent(Settings.ACTION_SETTINGS)))
+                .setNegativeButton("Sudah", (d, w) -> prefs.edit().putBoolean("done", true).apply())
+                .setOnDismissListener(d -> dialogOpen = false)
+                .show();
+    }
+
+    private static void open(Context context, Intent intent) {
+        try {
+            context.startActivity(intent);
+        } catch (ActivityNotFoundException ignored) {
+            // menu tidak ada di HP ini
+        }
+    }
+
+    /** Dipanggil saat HP selesai restart, atau saat Android menghidupkan ulang service. */
+    public static void boot(Context context) {
+        File bash = new File(context.getFilesDir(), "usr/bin/bash");
+        if (!bash.exists()) return;
+        send(context, new Intent(context, TermuxService.class)
+                .setAction(TERMUX_SERVICE.ACTION_WAKE_LOCK));
+        Intent run = new Intent(context, TermuxService.class)
+                .setAction(TERMUX_SERVICE.ACTION_SERVICE_EXECUTE)
+                .setData(new Uri.Builder().scheme(TERMUX_SERVICE.URI_SCHEME_SERVICE_EXECUTE)
+                        .path(bash.getAbsolutePath()).build())
+                .putExtra(TERMUX_SERVICE.EXTRA_BACKGROUND, true)
+                .putExtra(TERMUX_SERVICE.EXTRA_ARGUMENTS, new String[]{"-c",
+                        "command -v tmux >/dev/null || exit 0; "
+                        + "tmux has-session -t main 2>/dev/null && exit 0; "
+                        + "cd /storage/emulated/0 2>/dev/null || cd ~; "
+                        + "tmux new-session -d -s main -c \"$PWD\"; "
+                        + "tmux split-window -v -t main -c \"$PWD\"; "
+                        + "[ -f ~/mulai.sh ] && tmux send-keys -t main 'bash ~/mulai.sh' Enter"});
+        send(context, run);
+        if (Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(context)) {
+            showBubble(context.getApplicationContext());
+        }
+    }
+
+    private static void send(Context context, Intent intent) {
+        if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent);
+        else context.startService(intent);
     }
 
     private static void showBubble(Context context) {
@@ -81,9 +141,32 @@ final class VanoAddon {
         });
     }
 
+    private static void create(File file, String text) {
+        if (file.exists()) return;
+        try (FileWriter w = new FileWriter(file)) {
+            w.write(text);
+        } catch (IOException ignored) {
+            // bisa dibuat manual
+        }
+    }
+
     private static void writeBashrc(Context context) {
         File home = new File(context.getFilesDir(), "home");
         File script = new File(home, ".vanorc");
+        if (home.isDirectory() || home.mkdirs()) {
+            create(new File(home, "jalan.sh"),
+                    "cd /storage/emulated/0\n"
+                    + "export NODE_PATH=$HOME/node_modules\n"
+                    + "[ -f \"$1\" ] || { echo \"File $1 belum ada\"; exit 1; }\n"
+                    + "while true; do\n"
+                    + "  until curl -sI -m 5 https://google.com >/dev/null; do sleep 5; done\n"
+                    + "  node \"$1\"\n"
+                    + "  sleep 5\n"
+                    + "done\n");
+            create(new File(home, "mulai.sh"),
+                    "tmux send-keys -t 'main:.{top}' 'bash ~/jalan.sh index.js' Enter\n"
+                    + "tmux send-keys -t 'main:.{bottom}' 'bash ~/jalan.sh fii.js' Enter\n");
+        }
         if (script.exists() || (!home.isDirectory() && !home.mkdirs())) return;
         try {
             try (FileWriter w = new FileWriter(script)) {
@@ -105,6 +188,7 @@ final class VanoAddon {
                         + "if ! tmux has-session -t main 2>/dev/null; then\n"
                         + "  tmux new-session -d -s main -c \"$PWD\"\n"
                         + "  tmux split-window -v -t main -c \"$PWD\"\n"
+                        + "  [ -f ~/mulai.sh ] && tmux send-keys -t main 'bash ~/mulai.sh' Enter\n"
                         + "fi\n"
                         + "tmux attach -t main\n");
             }
